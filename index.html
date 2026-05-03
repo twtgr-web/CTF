@@ -344,7 +344,10 @@ function update(dt){
       else if(d<pref-30){mx=-n.x;my=-n.y;}
       else{mx=-n.y*(i===0?1:-1);my=n.x*(i===0?1:-1);}
     }
-    if(mx||my){let nn=norm(mx,my),sp=p.spd*dt;let nx=p.x+nn.x*sp,ny=p.y+nn.y*sp;if(!isSolid(nx,p.y))p.x=nx;if(!isSolid(p.x,ny))p.y=ny;}
+    if(mx||my){
+      let nn=norm(mx,my),sp=p.spd*dt;
+      steerToward(p, p.x+nn.x*80, p.y+nn.y*80, sp);
+    }
     checkPortal(p);
     if(target&&dist(p,target)<p.range){
       if(p.fireCd>0)p.fireCd-=dt;
@@ -508,6 +511,39 @@ function spawnPart(x,y,col,n){
 }
 function floatAdd(x,y,text,col){floats.push({x,y,text,col,life:50,vy:-1.1});}
 
+// ── Steering: move b toward (gx,gy) at speed sp, wall-aware ─
+// Tests the desired direction plus 12 rotated alternatives,
+// picks the one that makes the most progress and is collision-free.
+function steerToward(b, gx, gy, sp){
+  let dx=gx-b.x, dy=gy-b.y;
+  let d=Math.hypot(dx,dy);
+  if(d<4)return; // already there
+  let baseAngle=Math.atan2(dy,dx);
+  // Candidate angles: straight ahead, then alternating left/right
+  const offsets=[0,-0.3,0.3,-0.6,0.6,-1.0,1.0,-1.5,1.5,Math.PI*0.6,-Math.PI*0.6,Math.PI];
+  for(let off of offsets){
+    let a=baseAngle+off;
+    let nx=b.x+Math.cos(a)*sp;
+    let ny=b.y+Math.sin(a)*sp;
+    if(!isSolid(nx,ny)){
+      b.x=nx; b.y=ny; return;
+    }
+    // Try axis-separated
+    if(!isSolid(nx,b.y)){b.x=nx;return;}
+    if(!isSolid(b.x,ny)){b.y=ny;return;}
+  }
+  // Truly stuck – give a random unstick nudge
+  if(!b._stuckTimer||b._stuckTimer<=0){
+    b._stuckAngle=Math.random()*Math.PI*2;
+    b._stuckTimer=20;
+  }
+  b._stuckTimer--;
+  let nx=b.x+Math.cos(b._stuckAngle)*sp;
+  let ny=b.y+Math.sin(b._stuckAngle)*sp;
+  if(!isSolid(nx,b.y))b.x=nx;
+  if(!isSolid(b.x,ny))b.y=ny;
+}
+
 // ── Enemy AI ──────────────────────────────────────────────
 function enemyAI(e,dt,dc,now){
   let alive=players.filter(p=>!p.dead);
@@ -540,9 +576,20 @@ function enemyAI(e,dt,dc,now){
     else if(d<preferred-25){mx=-n.x*0.6+sx*0.5;my=-n.y*0.6+sy*0.5;}
     else{mx=sx;my=sy;}
   }
-  let nn=norm(mx,my),sp=e.spd*dc.aiSpd*dt;
-  let nx=e.x+nn.x*sp,ny=e.y+nn.y*sp;
-  if(!isSolid(nx,e.y))e.x=nx; if(!isSolid(e.x,ny))e.y=ny;
+  let sp=e.spd*dc.aiSpd*dt;
+  if(goal&&(!target||dist(e,goal)<dist(e,target)*0.7)){
+    steerToward(e,goal.x,goal.y,sp);
+  } else if(target){
+    let d=dist(e,target);
+    let n=norm(target.x-e.x,target.y-e.y);
+    e.ai.strafeT-=dt; if(e.ai.strafeT<=0){e.ai.strafeDir*=-1;e.ai.strafeT=rand(40,110);}
+    let sx=-n.y*e.ai.strafeDir,sy=n.x*e.ai.strafeDir;
+    let gx,gy;
+    if(d>preferred+25){gx=e.x+n.x*60+sx*20;gy=e.y+n.y*60+sy*20;}
+    else if(d<preferred-25){gx=e.x-n.x*60+sx*30;gy=e.y-n.y*60+sy*30;}
+    else{gx=e.x+sx*60;gy=e.y+sy*60;}
+    steerToward(e,gx,gy,sp);
+  }
 
   // Shoot
   if(target){e.facing=Math.atan2(target.y-e.y,target.x-e.x);}
