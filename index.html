@@ -124,6 +124,8 @@ let leftTouch=null,rightTouch=null;
 let leftJoy={x:0,y:0,ax:0,ay:0},rightJoy={x:0,y:0,ax:0,ay:0};
 const JR=54;
 const keys={};
+let gameStartTime=0;
+const GAME_DURATION=5*60*1000; // 5 minutes in ms
 
 // ── Map generator ─────────────────────────────────────────
 // Tile types: 0=floor,1=wall,2=grass,3=portal
@@ -217,7 +219,7 @@ function startGame(d){
   document.getElementById('endscreen').style.display='none';
   document.getElementById('respawnMsg').style.display='none';
   document.getElementById('hint').textContent='WASD · Maus halten = schießen · E = Ulti';
-  gs='playing'; bullets=[]; particles=[]; floats=[]; flag=null;
+  gs='playing'; bullets=[]; particles=[]; floats=[]; flag=null; gameStartTime=performance.now();
   map=generateMap();
   // Find portals
   PORTALS.length=0;
@@ -266,7 +268,11 @@ function updateHUD(){
   enemies.forEach((b,i)=>refreshBar(b,'e'+i));
   let pPhase=pVault.open?'🚩 FAHNE DRAUSSEN':'⚔️ BELAGERUNG';
   let ePhase=eVault.open?'🚩 FAHNE DRAUSSEN':'⚔️ BELAGERUNG';
-  document.getElementById('phaseBadge').textContent=ePhase+' / '+pPhase;
+  let remaining=Math.max(0,GAME_DURATION-(performance.now()-gameStartTime));
+  let mins=Math.floor(remaining/60000);
+  let secs=Math.floor((remaining%60000)/1000).toString().padStart(2,'0');
+  let timerCol=remaining<30000?'#ff4444':remaining<60000?'#ffaa00':'#ffe040';
+  document.getElementById('phaseBadge').innerHTML=`<span style="color:${timerCol}">⏱ ${mins}:${secs}</span> &nbsp; ${ePhase} / ${pPhase}`;
   document.getElementById('pvhp').style.width=Math.max(0,pVault.hp/pVault.hpMax*100)+'%';
   document.getElementById('evhp').style.width=Math.max(0,eVault.hp/eVault.hpMax*100)+'%';
   let pb=players.find(b=>!b.dead);
@@ -320,16 +326,25 @@ function update(dt){
   camX=Math.max(0,Math.min(mw-canvas.width, cam.x-canvas.width/2));
   camY=Math.max(0,Math.min(mh-canvas.height,cam.y-canvas.height/2));
 
-  // Companion AI (players 1+2)
+  // Companion AI (players 1+2) - independent tactics
   players.slice(1).forEach((p,i)=>{
     if(p.dead)return;
-    let leader=players[0];
     let target=enemies.filter(e=>!e.dead).reduce((a,b)=>a&&dist(p,a)<dist(p,b)?a:b,null);
-    let offX=i===0?-36:36, offY=i===0?32:-32;
-    let gx=(leader.dead?pSpawn(i+1).x:leader.x)+offX;
-    let gy=(leader.dead?pSpawn(i+1).y:leader.y)+offY;
-    let dx=gx-p.x,dy=gy-p.y,d=Math.hypot(dx,dy);
-    if(d>28){let n=norm(dx,dy),sp=p.spd*dt;let nx=p.x+n.x*sp,ny=p.y+n.y*sp;if(!isSolid(nx,p.y))p.x=nx;if(!isSolid(p.x,ny))p.y=ny;}
+    let goal=null;
+    if(flag&&!flag.carrier&&flag.team==='enemy'){goal={x:flag.x,y:flag.y};}
+    else if(i===0&&!eVault.open){goal=eGuard.frozen?{x:eVault.x,y:eVault.y}:{x:eGuard.x,y:eGuard.y};}
+    else if(i===1&&flag&&flag.carrier&&flag.carrier.team==='enemy'){goal={x:flag.carrier.x,y:flag.carrier.y};}
+    let mx=0,my=0;
+    if(goal&&(!target||dist(p,goal)<dist(p,target)*0.8)){
+      let n=norm(goal.x-p.x,goal.y-p.y);mx=n.x;my=n.y;
+    } else if(target){
+      let d=dist(p,target),pref=p.range*0.6;
+      let n=norm(target.x-p.x,target.y-p.y);
+      if(d>pref+30){mx=n.x;my=n.y;}
+      else if(d<pref-30){mx=-n.x;my=-n.y;}
+      else{mx=-n.y*(i===0?1:-1);my=n.x*(i===0?1:-1);}
+    }
+    if(mx||my){let nn=norm(mx,my),sp=p.spd*dt;let nx=p.x+nn.x*sp,ny=p.y+nn.y*sp;if(!isSolid(nx,p.y))p.x=nx;if(!isSolid(p.x,ny))p.y=ny;}
     checkPortal(p);
     if(target&&dist(p,target)<p.range){
       if(p.fireCd>0)p.fireCd-=dt;
@@ -395,16 +410,30 @@ function update(dt){
     return true;
   });
 
-  // Win check: flag delivered
-  if(flag&&!flag.carrier){
-    // Check if flag on own team's vault tile
-    let d1=dist(flag,pVault), d2=dist(flag,eVault);
-    if(flag.team==='enemy'&&d1<pVault.r+20){endGame('win');}
-    if(flag.team==='player'&&d2<eVault.r+20){endGame('lose');}
+  // Timer check (Bug 2: 5-min draw)
+  let elapsed=now-gameStartTime;
+  if(elapsed>=GAME_DURATION){endGame('draw');return;}
+
+  // Win check: flag delivered - works whether carried or dropped on vault (Bug 3 fix)
+  if(flag){
+    let carrier=flag.carrier;
+    let fx=carrier?carrier.x:flag.x;
+    let fy=carrier?carrier.y:flag.y;
+    if(flag.team==='enemy'){
+      // Player stole enemy flag - deliver to own vault
+      if(carrier&&carrier.team==='player'&&dist({x:fx,y:fy},pVault)<pVault.r+24){endGame('win');return;}
+      if(!carrier&&dist(flag,pVault)<pVault.r+24){endGame('win');return;}
+    }
+    if(flag.team==='player'){
+      // Enemy stole player flag - deliver to enemy vault
+      if(carrier&&carrier.team==='enemy'&&dist({x:fx,y:fy},eVault)<eVault.r+24){endGame('lose');return;}
+      if(!carrier&&dist(flag,eVault)<eVault.r+24){endGame('lose');return;}
+    }
   }
 
   particles=particles.filter(p=>{p.x+=p.dx*dt;p.y+=p.dy*dt;p.dx*=0.9;p.dy*=0.9;p.life-=dt;return p.life>0;});
   floats=floats.filter(f=>{f.y+=f.vy*dt;f.life-=dt;return f.life>0;});
+  nudgeFlagOffPortal();
   updateHUD();
 }
 
@@ -424,10 +453,21 @@ function checkFlagPickup(b){
 }
 
 function checkPortal(b){
+  // Flag carriers never use portals (Bug 4: flag gets stuck)
+  if(b.carriesFlag)return;
   let c=Math.floor(b.x/TILE),r=Math.floor(b.y/TILE);
   for(let[[c1,r1],[c2,r2]]of PORTALS){
     if(c===c1&&r===r1){let p=tw(c2,r2);b.x=p.x;b.y=p.y;break;}
     if(c===c2&&r===r2){let p=tw(c1,r1);b.x=p.x;b.y=p.y;break;}
+  }
+}
+
+function nudgeFlagOffPortal(){
+  if(!flag||flag.carrier)return;
+  let c=Math.floor(flag.x/TILE),r=Math.floor(flag.y/TILE);
+  if(map[r]&&map[r][c]===3){
+    // Push flag one tile toward map center
+    flag.x+=flag.x<COLS*TILE/2?TILE:-TILE;
   }
 }
 
@@ -532,13 +572,15 @@ function useUlti(){
 }
 
 function endGame(result){
+  if(gs!=='playing')return;
   gs='end';
   let es=document.getElementById('endscreen');es.style.display='block';
-  let title=result==='win'?'🏆 SIEG!':'💀 NIEDERLAGE';
-  let msg=result==='win'?'Ihr habt die feindliche Fahne erfolgreich gestohlen!':'Der Feind hat eure Fahne gestohlen. Nächstes Mal!';
-  document.getElementById('endtitle').textContent=title;
-  document.getElementById('endtitle').style.color=result==='win'?'#ffe040':'#ff4444';
-  document.getElementById('endmsg').textContent=msg;
+  let titles={win:'🏆 SIEG!',lose:'💀 NIEDERLAGE',draw:'🤝 UNENTSCHIEDEN'};
+  let msgs={win:'Ihr habt die feindliche Fahne erfolgreich gestohlen!',lose:'Der Feind hat eure Fahne gestohlen. Nächstes Mal!',draw:'Zeit abgelaufen – keine Seite konnte die Fahne erbeuten.'};
+  let cols={win:'#ffe040',lose:'#ff4444',draw:'#aaaaaa'};
+  document.getElementById('endtitle').textContent=titles[result];
+  document.getElementById('endtitle').style.color=cols[result];
+  document.getElementById('endmsg').textContent=msgs[result];
 }
 
 // ── Render ────────────────────────────────────────────────
